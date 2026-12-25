@@ -1,11 +1,11 @@
-m/pulso
+m/pulse
 i/proc
 i/sys
 i/tui
 
-/// Pulso — terminal audio mixer, in Lyn.
-///   lyn pulso.lyn
-///   LYN_PULSO_TUI=dump lyn pulso.lyn
+/// Pulse — terminal audio mixer, in Lyn.
+///   lyn pulse.lyn
+///   LYN_PULSE_TUI=dump lyn pulse.lyn
 /// Backend: pactl over PulseAudio/PipeWire (foreign kit, TAINTED).
 
 f/c(n:S,a:L)>I/io,ffi{^ffi_call(ffi_sym(0,n),a)}
@@ -691,10 +691,10 @@ f/draw_spectrum(buf:Buf,area:Rect,bands:L[I])>Buf/io,ffi{
       ?filled>base{
         ?filled<base+8{glyph=spectrum_glyph(filled-base)}
       }
-      shade:=150+((area.h-1-row)*90)/area.h
-      ?shade>236{shade=236}
-      buf=tui.put(buf,x,area.y+row,glyph,tone(shade,shade,shade,0,0,0))
-      ?wide==2{buf=tui.put(buf,x+1,area.y+row,glyph,tone(shade,shade,shade,0,0,0))}
+      shade:=28+((area.h-1-row)*70)/area.h
+      ?shade>110{shade=110}
+      buf=tui.put(buf,x,area.y+row,glyph,tone(shade,shade,shade,255,255,255))
+      ?wide==2{buf=tui.put(buf,x+1,area.y+row,glyph,tone(shade,shade,shade,255,255,255))}
       x=x+wide
       ?bi+1<len(bands){x=x+1}
       bi=bi+1
@@ -728,13 +728,13 @@ f/draw_fader(buf:Buf,x:I,y:I,w:I,vol:I,ink:Style,hot:Style)>Buf/io,ffi{
 f/tui_frame(cols:I,rows:I,tab:I,sel:I,devs:L[Json],def:S,status:S,view:I,bands:L[I],eq:L[I],eqsel:I,peak:I,ns:I,ni:I,din:S,hist:L[I])>Buf/io,ffi{
   area:=tui.rect(0,0,cols,rows)
   buf:=tui.buffer(area)
-  ink:=tone(220,220,220,0,0,0)
-  dim:=tone(120,120,120,0,0,0)
-  edge:=tone(168,168,168,0,0,0)
-  mute_ink:=tone(168,96,96,0,0,0)
-  hot:=tone(236,236,236,0,0,0)
-  sel_ink:=tone(16,16,16,220,220,220)
-  sel_hot:=tone(16,16,16,220,220,220)
+  ink:=tone(24,24,24,255,255,255)
+  dim:=tone(96,96,96,255,255,255)
+  edge:=tone(48,48,48,255,255,255)
+  mute_ink:=tone(140,32,32,255,255,255)
+  hot:=tone(0,0,0,255,255,255)
+  sel_ink:=tone(255,255,255,24,24,24)
+  sel_hot:=tone(255,255,255,24,24,24)
   buf=tui.fill_rect(buf,area,ink)
   ch:=7
   ?rows>=32{ch=9}
@@ -744,7 +744,7 @@ f/tui_frame(cols:I,rows:I,tab:I,sel:I,devs:L[Json],def:S,status:S,view:I,bands:L
   spec:=get(parts,1)
   mix:=get(parts,2)
   stat:=get(parts,3)
-  buf=tui.block_round(buf,head,"pulso",edge)
+  buf=tui.block_round(buf,head,"pulse",edge)
   buf=tui.tabs(buf,tui.margin(head,2,1),["Outputs","Inputs","Streams"],tab,dim,hot)
   buf=tui.block_round(buf,spec,"spectrum",edge)
   buf=draw_spectrum(buf,tui.margin(spec,2,1),bands)
@@ -851,7 +851,8 @@ f/tui_frame(cols:I,rows:I,tab:I,sel:I,devs:L[Json],def:S,status:S,view:I,bands:L
 }
 
 f/tui_run()>U/io,fs,ffi{
-  dump:=env_get("LYN_PULSO_TUI")=="dump"
+  dump:=env_get("LYN_PULSE_TUI")=="dump"
+  ?env_get("LYN_PULSO_TUI")=="dump"{dump=true}
   tty:=ffi_int(ffi_sym(0,"isatty"),[1])==1
   ?tty==false{dump=true}
   cols:=80
@@ -861,8 +862,10 @@ f/tui_run()>U/io,fs,ffi{
     rows=tty_rows()
   }
   ?dump==true{
-    cw:=env_get("LYN_PULSO_COLS")
-    rh:=env_get("LYN_PULSO_ROWS")
+    cw:=env_get("LYN_PULSE_COLS")
+    rh:=env_get("LYN_PULSE_ROWS")
+    ?str_len(cw)==0{cw=env_get("LYN_PULSO_COLS")}
+    ?str_len(rh)==0{rh=env_get("LYN_PULSO_ROWS")}
     ?json_ok(cw)==true{cols=json_parse(cw)}
     ?json_ok(rh)==true{rows=json_parse(rh)}
     ?cols<40{cols=80}
