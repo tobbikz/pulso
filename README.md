@@ -22,7 +22,21 @@ Headless dump of the same screen:
 LYN_ROOT=/datos/Proyectos/lyn LYN_PULSE_TUI=dump /datos/Proyectos/lyn/target/debug/lyn /datos/Proyectos/pulso/pulse.lyn
 ```
 
-`run.sh` only wraps the first command.
+## Map
+
+```mermaid
+flowchart TD
+  start["lyn pulse.lyn"] --> pulse["pulse.lyn"]
+  pulse --> tui["std/tui.lyn"]
+  pulse --> keys["keys and resize"]
+  pulse --> link["std/link.lyn"]
+  link --> sock["Pulse native socket"]
+  sock --> devices["sinks, sources, streams"]
+  sock --> spectrum["output spectrum"]
+  tui --> screen["white mixer"]
+  devices --> screen
+  spectrum --> screen
+```
 
 ## Controls
 
@@ -46,4 +60,4 @@ LYN_ROOT=/datos/Proyectos/lyn LYN_PULSE_TUI=dump /datos/Proyectos/lyn/target/deb
 
 ## Backend
 
-Device reads and writes use `pactl`. The spectrum comes from `pw-cat` on the output monitor. Those are foreign programs: kit **TAINTED** until `verify_gate`. The mixer logic is in `pulse.lyn`.
+The mixer logic is in `pulse.lyn`. Device reads and writes, and the output spectrum, speak the Pulse native protocol through Lyn sockets. The socket and cookie stay on this machine. The cookie is never printed.

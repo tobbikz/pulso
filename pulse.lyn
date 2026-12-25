@@ -1,26 +1,391 @@
 m/pulse
-i/proc
+i/link
 i/sys
 i/tui
 
 /// Pulse — terminal audio mixer, in Lyn.
 ///   lyn pulse.lyn
 ///   LYN_PULSE_TUI=dump lyn pulse.lyn
-/// Backend: pactl over PulseAudio/PipeWire (foreign kit, TAINTED).
+/// Backend: Pulse native protocol on the local socket.
 
 f/c(n:S,a:L)>I/io,ffi{^ffi_call(ffi_sym(0,n),a)}
 
-f/pactl(xs:L[S])>L[S]/io{
-  a:=["pactl"]
-  i:=0
-  @i<len(xs){
-    a=push(a,get(xs,i))
-    i=i+1
-  }
-  ^proc.run(a,[],"",4000)
+f/byte(b:I,off:I)>I/io{
+  v:=ffi_get(b,off,1)
+  ?v<0{v=v+256}
+  ^v
 }
 
-f/ok(r:L[S])>B{^get(r,0)=="0"}
+f/put_be32(b:I,off:I,v:I)>I/io{
+  r:=ffi_put(b,off,1,(v/16777216)-((v/16777216)/256)*256)
+  r=ffi_put(b,off+1,1,(v/65536)-((v/65536)/256)*256)
+  r=ffi_put(b,off+2,1,(v/256)-((v/256)/256)*256)
+  ^ffi_put(b,off+3,1,v-((v/256)*256))
+}
+
+f/get_be32(b:I,off:I)>I/io{
+  ^byte(b,off)*16777216+byte(b,off+1)*65536+byte(b,off+2)*256+byte(b,off+3)
+}
+
+f/pa_sock()>S/io{
+  x:=env_get("XDG_RUNTIME_DIR")
+  ?str_len(x)==0{x="/run/user/1000"}
+  ^str_concat(x,"/pulse/native")
+}
+
+f/pa_cookie()>I/io{
+  home:=env_get("HOME")
+  p:=str_concat(home,"/.config/pulse/cookie")
+  fd:=sys.open(p)
+  b:=ffi_mem(256)
+  n:=0
+  ?fd>=0{n=c("read",[fd,b,256])}
+  ?fd>=0{k:=sys.close(fd)}
+  ^b
+}
+
+f/pa_send(fd:I,payload:I,n:I)>B/io{
+  h:=ffi_mem(20)
+  r:=put_be32(h,0,n)
+  r=put_be32(h,4,4294967295)
+  r=put_be32(h,8,0)
+  r=put_be32(h,12,0)
+  r=put_be32(h,16,0)
+  ok:=link.send(fd,h,20)
+  ?ok==1{ok=link.send(fd,payload,n)}
+  r=ffi_free(h)
+  ^ok==1
+}
+
+f/pa_read_n(fd:I,b:I,n:I,ms:I)>I/io{
+  got:=0
+  k:=1
+  @got<n{
+    ?link.wait(fd,0-1,ms)==false{^got}
+    k=c("read",[fd,b+got,n-got])
+    ?k<=0{^got}
+    got=got+k
+  }
+  ^got
+}
+
+f/pa_recv(fd:I,ms:I)>L[I]/io{
+  h:=ffi_mem(20)
+  n:=pa_read_n(fd,h,20,ms)
+  ?n<20{
+    dropped:=ffi_free(h)
+    ^[0,0,0,0]
+  }
+  len:=get_be32(h,0)
+  ch:=get_be32(h,4)
+  flags:=get_be32(h,16)
+  ?len>1048576{
+    dropped:=ffi_free(h)
+    ^[0,0,0,0]
+  }
+  b:=ffi_mem(len+1)
+  ?len>0{n=pa_read_n(fd,b,len,ms)}
+  dropped:=ffi_free(h)
+  ?n<len{
+    dropped:=ffi_free(b)
+    ^[0,0,0,0]
+  }
+  ^[b,len,ch,flags]
+}
+
+f/pa_drop(pkt:L[I])>I/io{
+  ?get(pkt,0)>0{^ffi_free(get(pkt,0))}
+  ^0
+}
+
+f/put_u32(b:I,off:I,v:I)>I/io{
+  r:=ffi_put(b,off,1,76)
+  r=put_be32(b,off+1,v)
+  ^off+5
+}
+
+f/put_str(b:I,off:I,s:S)>I/io{
+  ?str_len(s)==0{
+    r:=ffi_put(b,off,1,78)
+    ^off+1
+  }
+  r:=ffi_put(b,off,1,116)
+  r=c("memcpy",[b+off+1,s,str_len(s)])
+  r=ffi_put(b,off+1+str_len(s),1,0)
+  ^off+2+str_len(s)
+}
+
+f/put_bool(b:I,off:I,v:B)>I/io{
+  ?v==true{
+    r:=ffi_put(b,off,1,49)
+    ^off+1
+  }
+  r:=ffi_put(b,off,1,48)
+  ^off+1
+}
+
+f/pa_hello(fd:I)>B/io{
+  ck:=pa_cookie()
+  p:=ffi_mem(300)
+  r:=ffi_put(p,0,1,76)
+  r=put_be32(p,1,8)
+  r=ffi_put(p,5,1,76)
+  r=put_be32(p,6,1)
+  r=ffi_put(p,10,1,76)
+  r=put_be32(p,11,13)
+  r=ffi_put(p,15,1,120)
+  r=put_be32(p,16,256)
+  r=c("memcpy",[p+20,ck,256])
+  ok:=pa_send(fd,p,276)
+  got:=pa_recv(fd,2000)
+  good:=false
+  ?get(got,1)>6{
+    ?get_be32(get(got,0),1)==2{good=true}
+  }
+  r=pa_drop(got)
+  q:=ffi_mem(64)
+  off:=0
+  off=put_u32(q,off,9)
+  off=put_u32(q,off,2)
+  r=ffi_put(q,off,1,80)
+  off=off+1
+  r=ffi_put(q,off,1,78)
+  off=off+1
+  ?good==true{
+    ok=pa_send(fd,q,off)
+    got=pa_recv(fd,2000)
+    good=false
+    ?get(got,1)>6{
+      ?get_be32(get(got,0),1)==2{good=true}
+    }
+    r=pa_drop(got)
+  }
+  r=ffi_free(ck)
+  r=ffi_free(p)
+  r=ffi_free(q)
+  ^good
+}
+
+f/pa_open()>I/io{
+  fd:=link.dial_at(pa_sock())
+  ?fd<0{^0-1}
+  ?pa_hello(fd)==false{
+    r:=link.hang_up(fd)
+    ^0-1
+  }
+  ^fd
+}
+
+f/pa_cmd(fd:I,b:I,n:I)>L[I]/io{
+  ok:=pa_send(fd,b,n)
+  ?ok==false{^[0,0,0,0]}
+  ^pa_recv(fd,2000)
+}
+
+f/cur_get(cur:I)>I/io{
+  v:=ffi_get(cur,0,4)
+  ?v<0{v=0}
+  ^v
+}
+
+f/cur_set(cur:I,v:I)>I/io{
+  ^ffi_put(cur,0,4,v)
+}
+
+f/rd_tag(b:I,n:I,cur:I,tag:I)>B/io{
+  pos:=cur_get(cur)
+  ?pos>=n{^false}
+  ?byte(b,pos)!=tag{
+    r:=cur_set(cur,n)
+    ^false
+  }
+  r:=cur_set(cur,pos+1)
+  ^true
+}
+
+f/rd_u32(b:I,n:I,cur:I)>I/io{
+  ?rd_tag(b,n,cur,76)==false{^0}
+  pos:=cur_get(cur)
+  ?pos+4>n{
+    r:=cur_set(cur,n)
+    ^0
+  }
+  v:=get_be32(b,pos)
+  r:=cur_set(cur,pos+4)
+  ^v
+}
+
+f/rd_str(b:I,n:I,cur:I)>S/io{
+  pos:=cur_get(cur)
+  ?pos>=n{^""}
+  tag:=byte(b,pos)
+  ?tag==78{
+    r:=cur_set(cur,pos+1)
+    ^""
+  }
+  ?tag!=116{
+    r:=cur_set(cur,n)
+    ^""
+  }
+  start:=pos+1
+  end:=start
+  @end<n{
+    ?byte(b,end)==0{
+      t:=ffi_mem(end-start+1)
+      k:=c("memcpy",[t,b+start,end-start])
+      k=ffi_put(t,end-start,1,0)
+      s:=ffi_str(t)
+      k=ffi_free(t)
+      r:=cur_set(cur,end+1)
+      ^s
+    }
+    end=end+1
+  }
+  r:=cur_set(cur,n)
+  ^""
+}
+
+f/rd_bool(b:I,n:I,cur:I)>B/io{
+  pos:=cur_get(cur)
+  ?pos>=n{^false}
+  tag:=byte(b,pos)
+  r:=cur_set(cur,pos+1)
+  ^tag==49
+}
+
+f/skip_ss(b:I,n:I,cur:I)>I/io{
+  ?rd_tag(b,n,cur,97)==false{^0}
+  pos:=cur_get(cur)
+  r:=cur_set(cur,pos+6)
+  ^0
+}
+
+f/skip_map(b:I,n:I,cur:I)>I/io{
+  ?rd_tag(b,n,cur,109)==false{^0}
+  pos:=cur_get(cur)
+  ?pos>=n{^0}
+  ch:=byte(b,pos)
+  r:=cur_set(cur,pos+1+ch)
+  ^0
+}
+
+f/rd_cvol_pct(b:I,n:I,cur:I)>I/io{
+  ?rd_tag(b,n,cur,118)==false{^0}
+  pos:=cur_get(cur)
+  ?pos>=n{^0}
+  ch:=byte(b,pos)
+  pos=pos+1
+  vol:=0
+  ?ch>0{
+    ?pos+4<=n{vol=get_be32(b,pos)}
+  }
+  r:=cur_set(cur,pos+ch*4)
+  ^((vol*100+32768)/65536)
+}
+
+f/skip_usec(b:I,n:I,cur:I)>I/io{
+  ?rd_tag(b,n,cur,85)==false{^0}
+  pos:=cur_get(cur)
+  r:=cur_set(cur,pos+8)
+  ^0
+}
+
+f/rd_prop(b:I,n:I,cur:I,want:S)>S/io{
+  found:=""
+  ?rd_tag(b,n,cur,80)==false{^""}
+  going:=1
+  @going==1{
+    pos:=cur_get(cur)
+    ?pos>=n{going=0}
+    ?going==1{
+      ?byte(b,pos)==78{
+        r:=cur_set(cur,pos+1)
+        going=0
+      }
+    }
+    ?going==1{
+      key:=rd_str(b,n,cur)
+      ?rd_tag(b,n,cur,76)==false{going=0}
+      ?going==1{
+        pos=cur_get(cur)
+        ?pos+4>n{going=0}
+        ?going==1{
+          ln:=get_be32(b,pos)
+          r:=cur_set(cur,pos+4)
+          ?rd_tag(b,n,cur,120)==false{going=0}
+          ?going==1{
+            pos=cur_get(cur)
+            ?pos+4>n{going=0}
+            ?going==1{
+              alen:=get_be32(b,pos)
+              pos=pos+4
+              val:=""
+              ?alen>0{
+                t:=ffi_mem(alen+1)
+                k:=c("memcpy",[t,b+pos,alen])
+                last:=byte(t,alen-1)
+                ?last==0{k=ffi_put(t,alen-1,1,0)}
+                ?last!=0{k=ffi_put(t,alen,1,0)}
+                val=ffi_str(t)
+                k=ffi_free(t)
+              }
+              r=cur_set(cur,pos+alen)
+              ?key==want{found=val}
+            }
+          }
+        }
+      }
+    }
+  }
+  ^found
+}
+
+f/skip_prop(b:I,n:I,cur:I)>I/io{
+  s:=rd_prop(b,n,cur,"")
+  ^0
+}
+
+f/jesc(s:S)>S/io{
+  n:=str_len(s)
+  ?n==0{^""}
+  src:=ffi_mem(n+1)
+  r:=c("memcpy",[src,s,n])
+  dst:=ffi_mem(n*2+1)
+  i:=0
+  o:=0
+  v:=0
+  @i<n{
+    v=byte(src,i)
+    ?v==34{
+      r=ffi_put(dst,o,1,92)
+      o=o+1
+    }
+    ?v==92{
+      r=ffi_put(dst,o,1,92)
+      o=o+1
+    }
+    ?v>=32{
+      r=ffi_put(dst,o,1,v)
+      o=o+1
+    }
+    i=i+1
+  }
+  r=ffi_put(dst,o,1,0)
+  out:=ffi_str(dst)
+  r=ffi_free(src)
+  r=ffi_free(dst)
+  ^out
+}
+
+f/jbool(v:B)>S{
+  ?v==true{^"true"}
+  ^"false"
+}
+
+f/dev_json(name:S,desc:S,mute:B,pct:I,index:I,app:S,media:S,mon:S)>Json/io{
+  s:=str_join(["{\"name\":\"",jesc(name),"\",\"description\":\"",jesc(desc),"\",\"mute\":",jbool(mute),",\"index\":",str_int(index),",\"monitor\":\"",jesc(mon),"\",\"volume\":{\"c\":{\"value_percent\":\"",str_int(pct),"%\"}},\"properties\":{\"application.name\":\"",jesc(app),"\",\"media.name\":\"",jesc(media),"\"}}"],"")
+  ^json_parse(s)
+}
 
 f/pct(s:S)>I{
   t:=str_trim(s)
@@ -103,14 +468,83 @@ f/def_for(k:I,dout:S,din:S)>S{
   ^dout
 }
 
+f/parse_sinks(pkt:L[I])>L[Json]/io{
+  out:=[]
+  ?get(pkt,1)<10{^out}
+  ?get_be32(get(pkt,0),1)!=2{^out}
+  b:=get(pkt,0)
+  n:=get(pkt,1)
+  cur:=ffi_mem(4)
+  r:=cur_set(cur,10)
+  @cur_get(cur)<n{
+    index:=rd_u32(b,n,cur)
+    name:=rd_str(b,n,cur)
+    desc:=rd_str(b,n,cur)
+    k:=skip_ss(b,n,cur)
+    k=skip_map(b,n,cur)
+    mod:=rd_u32(b,n,cur)
+    pctv:=rd_cvol_pct(b,n,cur)
+    mute:=rd_bool(b,n,cur)
+    mon_i:=rd_u32(b,n,cur)
+    mon:=rd_str(b,n,cur)
+    k=skip_usec(b,n,cur)
+    drv:=rd_str(b,n,cur)
+    flags:=rd_u32(b,n,cur)
+    k=skip_prop(b,n,cur)
+    k=skip_usec(b,n,cur)
+    ?str_len(name)>0{out=push(out,dev_json(name,desc,mute,pctv,index,"","",mon))}
+  }
+  r=ffi_free(cur)
+  ^out
+}
+
+f/parse_streams(pkt:L[I])>L[Json]/io{
+  out:=[]
+  ?get(pkt,1)<10{^out}
+  ?get_be32(get(pkt,0),1)!=2{^out}
+  b:=get(pkt,0)
+  n:=get(pkt,1)
+  cur:=ffi_mem(4)
+  r:=cur_set(cur,10)
+  @cur_get(cur)<n{
+    index:=rd_u32(b,n,cur)
+    media:=rd_str(b,n,cur)
+    mod:=rd_u32(b,n,cur)
+    client:=rd_u32(b,n,cur)
+    sink:=rd_u32(b,n,cur)
+    k:=skip_ss(b,n,cur)
+    k=skip_map(b,n,cur)
+    pctv:=rd_cvol_pct(b,n,cur)
+    k=skip_usec(b,n,cur)
+    k=skip_usec(b,n,cur)
+    rs:=rd_str(b,n,cur)
+    drv:=rd_str(b,n,cur)
+    mute:=rd_bool(b,n,cur)
+    app:=rd_prop(b,n,cur,"application.name")
+    ?str_len(media)==0{media=app}
+    out=push(out,dev_json(str_int(index),media,mute,pctv,index,app,media,""))
+  }
+  r=ffi_free(cur)
+  ^out
+}
+
 f/load(tab:I,mons:I)>L[Json]/io{
-  kind:="sinks"
-  ?tab==1{kind="sources"}
-  ?tab==2{kind="sink-inputs"}
-  r:=pactl(["--format=json","list",kind])
-  ?ok(r)==false{^[]}
-  ?json_ok(get(r,1))==false{^[]}
-  xs:=json_parse(get(r,1))
+  fd:=pa_open()
+  ?fd<0{^[]}
+  cmd:=22
+  ?tab==1{cmd=24}
+  ?tab==2{cmd=30}
+  b:=ffi_mem(16)
+  off:=0
+  off=put_u32(b,off,cmd)
+  off=put_u32(b,off,3)
+  pkt:=pa_cmd(fd,b,off)
+  xs:=[]
+  ?tab==2{xs=parse_streams(pkt)}
+  ?tab!=2{xs=parse_sinks(pkt)}
+  r:=pa_drop(pkt)
+  r=ffi_free(b)
+  r=link.hang_up(fd)
   out:=[]
   i:=0
   @i<len(xs){
@@ -130,34 +564,135 @@ f/load(tab:I,mons:I)>L[Json]/io{
 
 f/default_name(tab:I)>S/io{
   ?tab==2{^""}
-  cmd:="get-default-sink"
-  ?tab==1{cmd="get-default-source"}
-  r:=pactl([cmd])
-  ?ok(r)==false{^""}
-  ^str_trim(get(r,1))
+  fd:=pa_open()
+  ?fd<0{^""}
+  b:=ffi_mem(16)
+  off:=0
+  off=put_u32(b,off,20)
+  off=put_u32(b,off,3)
+  pkt:=pa_cmd(fd,b,off)
+  name:=""
+  ?get(pkt,1)>10{
+    ?get_be32(get(pkt,0),1)==2{
+      cur:=ffi_mem(4)
+      r:=cur_set(cur,10)
+      s1:=rd_str(get(pkt,0),get(pkt,1),cur)
+      s2:=rd_str(get(pkt,0),get(pkt,1),cur)
+      s3:=rd_str(get(pkt,0),get(pkt,1),cur)
+      s4:=rd_str(get(pkt,0),get(pkt,1),cur)
+      k:=skip_ss(get(pkt,0),get(pkt,1),cur)
+      sink:=rd_str(get(pkt,0),get(pkt,1),cur)
+      src:=rd_str(get(pkt,0),get(pkt,1),cur)
+      name=sink
+      ?tab==1{name=src}
+      r=ffi_free(cur)
+    }
+  }
+  r:=pa_drop(pkt)
+  r=ffi_free(b)
+  r=link.hang_up(fd)
+  ^name
+}
+
+f/as_int(s:S)>I{
+  ?json_ok(s)==false{^0}
+  ^json_parse(s)
 }
 
 f/set_vol(tab:I,id:S,v:I)>B/io{
   ?v<0{v=0}
   ?v>150{v=150}
-  cmd:="set-sink-volume"
-  ?tab==1{cmd="set-source-volume"}
-  ?tab==2{cmd="set-sink-input-volume"}
-  ^ok(pactl([cmd,id,str_concat(str_int(v),"%")]))
+  fd:=pa_open()
+  ?fd<0{^false}
+  cmd:=35
+  ?tab==1{cmd=37}
+  ?tab==2{cmd=36}
+  b:=ffi_mem(128)
+  off:=0
+  off=put_u32(b,off,cmd)
+  off=put_u32(b,off,3)
+  ?tab==2{off=put_u32(b,off,as_int(id))}
+  ?tab!=2{
+    off=put_u32(b,off,4294967295)
+    off=put_str(b,off,id)
+  }
+  vol:=(v*65536)/100
+  r:=ffi_put(b,off,1,118)
+  r=ffi_put(b,off+1,1,1)
+  r=put_be32(b,off+2,vol)
+  off=off+6
+  pkt:=pa_cmd(fd,b,off)
+  good:=false
+  ?get(pkt,1)>6{
+    ?get_be32(get(pkt,0),1)==2{good=true}
+  }
+  r=pa_drop(pkt)
+  r=ffi_free(b)
+  r=link.hang_up(fd)
+  ^good
+}
+
+f/find_mute(tab:I,id:S)>B/io{
+  xs:=load(tab,1)
+  i:=0
+  @i<len(xs){
+    d:=get(xs,i)
+    ?id_of(tab,d)==id{^muted(d)}
+    i=i+1
+  }
+  ^false
 }
 
 f/toggle_mute(tab:I,id:S)>B/io{
-  cmd:="set-sink-mute"
-  ?tab==1{cmd="set-source-mute"}
-  ?tab==2{cmd="set-sink-input-mute"}
-  ^ok(pactl([cmd,id,"toggle"]))
+  now:=find_mute(tab,id)
+  fd:=pa_open()
+  ?fd<0{^false}
+  cmd:=38
+  ?tab==1{cmd=39}
+  ?tab==2{cmd=66}
+  b:=ffi_mem(128)
+  off:=0
+  off=put_u32(b,off,cmd)
+  off=put_u32(b,off,3)
+  ?tab==2{off=put_u32(b,off,as_int(id))}
+  ?tab!=2{
+    off=put_u32(b,off,4294967295)
+    off=put_str(b,off,id)
+  }
+  want:=true
+  ?now==true{want=false}
+  off=put_bool(b,off,want)
+  pkt:=pa_cmd(fd,b,off)
+  good:=false
+  ?get(pkt,1)>6{
+    ?get_be32(get(pkt,0),1)==2{good=true}
+  }
+  r:=pa_drop(pkt)
+  r=ffi_free(b)
+  r=link.hang_up(fd)
+  ^good
 }
 
 f/set_default(tab:I,id:S)>B/io{
   ?tab==2{^false}
-  cmd:="set-default-sink"
-  ?tab==1{cmd="set-default-source"}
-  ^ok(pactl([cmd,id]))
+  fd:=pa_open()
+  ?fd<0{^false}
+  cmd:=44
+  ?tab==1{cmd=45}
+  b:=ffi_mem(128)
+  off:=0
+  off=put_u32(b,off,cmd)
+  off=put_u32(b,off,3)
+  off=put_str(b,off,id)
+  pkt:=pa_cmd(fd,b,off)
+  good:=false
+  ?get(pkt,1)>6{
+    ?get_be32(get(pkt,0),1)==2{good=true}
+  }
+  r:=pa_drop(pkt)
+  r=ffi_free(b)
+  r=link.hang_up(fd)
+  ^good
 }
 
 f/pulso_sink(name:S)>B{
@@ -272,20 +807,6 @@ f/flat_eq()>L[I]{
   ^[0,0,0,0,0,0]
 }
 
-f/eq_label(i:I)>S{
-  ^get(["80 Hz","200 Hz","500 Hz","1 kHz","4 kHz","10 kHz"],i)
-}
-
-f/eq_freq(i:I)>S{
-  ^get(["80.0","200.0","500.0","1000.0","4000.0","10000.0"],i)
-}
-
-f/eq_kind(i:I)>S{
-  ?i==0{^"bq_lowshelf"}
-  ?i==5{^"bq_highshelf"}
-  ^"bq_peaking"
-}
-
 f/band_freq(i:I,n:I)>I{
   ?n<2{^120}
   t:=to_float(i)/to_float(n-1)
@@ -304,11 +825,66 @@ f/nonblock(fd:I)>I/io,ffi{
   ^ffi_int(ffi_sym(0,"fcntl"),[fd,4,fl])
 }
 
+f/monitor_of(sink:S)>S/io{
+  xs:=load(0,0)
+  i:=0
+  @i<len(xs){
+    d:=get(xs,i)
+    ?name_of(d)==sink{^map_or(d,"monitor","")}
+    i=i+1
+  }
+  ^str_concat(sink,".monitor")
+}
+
 f/cap_start(sink:S)>L[I]/io{
   ?str_len(sink)==0{^[0-1,0-1,0,0]}
-  p:=proc.start(["pw-cat","-r","--target",sink,"-P","stream.capture.sink=true","--format=s16","--rate=16000","--channels=1","-"],[],0)
-  fd:=get(p,2)
-  ?fd>=0{r:=nonblock(fd)}
+  mon:=monitor_of(sink)
+  ?str_len(mon)==0{mon=str_concat(sink,".monitor")}
+  fd:=pa_open()
+  ?fd<0{^[0-1,0-1,0,0]}
+  b:=ffi_mem(256)
+  off:=0
+  off=put_u32(b,off,5)
+  off=put_u32(b,off,3)
+  r:=ffi_put(b,off,1,97)
+  r=ffi_put(b,off+1,1,3)
+  r=ffi_put(b,off+2,1,1)
+  r=put_be32(b,off+3,16000)
+  off=off+7
+  r=ffi_put(b,off,1,109)
+  r=ffi_put(b,off+1,1,1)
+  r=ffi_put(b,off+2,1,0)
+  off=off+3
+  off=put_u32(b,off,4294967295)
+  off=put_str(b,off,mon)
+  off=put_u32(b,off,65536)
+  off=put_bool(b,off,false)
+  off=put_u32(b,off,4096)
+  i:=0
+  @i<9{
+    off=put_bool(b,off,false)
+    i=i+1
+  }
+  r=ffi_put(b,off,1,80)
+  off=off+1
+  r=ffi_put(b,off,1,78)
+  off=off+1
+  off=put_u32(b,off,4294967295)
+  ok:=pa_send(fd,b,off)
+  r=ffi_free(b)
+  stream:=0-1
+  ?ok==true{
+    pkt:=pa_recv(fd,2000)
+    ?get(pkt,1)>11{
+      ?get_be32(get(pkt,0),1)==2{stream=get_be32(get(pkt,0),11)}
+    }
+    r=pa_drop(pkt)
+  }
+  ?stream<0{
+    r=link.hang_up(fd)
+    ^[0-1,0-1,0,0]
+  }
+  nb:=nonblock(fd)
   roll:=ffi_mem(4100)
   z:=ffi_put(roll,0,4,0)
   tgt:=ffi_mem(260)
@@ -317,12 +893,23 @@ f/cap_start(sink:S)>L[I]/io{
     z=ffi_put(tgt,ti*4,4,0)
     ti=ti+1
   }
-  ^[get(p,0),fd,roll,tgt]
+  ^[fd,stream,roll,tgt]
 }
 
-f/cap_stop(pid:I)>I/io{
-  ?pid>0{^proc.stop(pid)}
-  ^0
+f/cap_stop(cap:L[I])>I/io{
+  fd:=get(cap,0)
+  stream:=get(cap,1)
+  ?fd<0{^0}
+  ?stream>=0{
+    b:=ffi_mem(16)
+    off:=0
+    off=put_u32(b,off,6)
+    off=put_u32(b,off,4)
+    off=put_u32(b,off,stream)
+    ok:=pa_send(fd,b,off)
+    r:=ffi_free(b)
+  }
+  ^link.hang_up(fd)
 }
 
 f/roll_fill(roll:I)>I/io{
@@ -331,44 +918,57 @@ f/roll_fill(roll:I)>I/io{
   ^v
 }
 
+f/roll_add(roll:I,src:I,n:I)>I/io{
+  fill:=roll_fill(roll)
+  copied:=0
+  ?n<1{^fill}
+  ?fill+n>4096{
+    drop:=fill+n-4096
+    copied=c("memmove",[roll+4,roll+4+drop,fill-drop])
+    fill=fill-drop
+  }
+  copied=c("memcpy",[roll+4+fill,src,n])
+  fill=fill+n
+  put:=ffi_put(roll,0,4,fill)
+  ^fill
+}
+
 f/cap_pull(cap:L[I],prev:L[I])>L[I]/io,ffi{
-  fd:=get(cap,1)
+  fd:=get(cap,0)
   ?fd<0{^prev}
   ?len(cap)<4{^prev}
   roll:=get(cap,2)
   ?roll<1{^prev}
   tgt:=get(cap,3)
   ?tgt<1{^prev}
-  b:=ffi_mem(2048)
+  stream:=get(cap,1)
   nb:=len(prev)
   ?nb<8{nb=8}
   heard:=0
-  n:=0
   steps:=0
   fill:=roll_fill(roll)
-  copied:=0
   pending:=0
   put:=0
+  copied:=0
   @steps<8{
-    n=ffi_int(ffi_sym(0,"read"),[fd,b,2048])
-    ?n<1{steps=8}
-    ?n>=1{
-      heard=1
-      ?fill+n>4096{
-        drop:=fill+n-4096
-        copied=c("memmove",[roll+4,roll+4+drop,fill-drop])
-        fill=fill-drop
+    ?link.wait(fd,0-1,20)==false{steps=8}
+    ?steps<8{
+      pkt:=pa_recv(fd,20)
+      ?get(pkt,1)<1{steps=8}
+      ?get(pkt,1)>=1{
+        ?get(pkt,2)==stream{
+          fill=roll_add(roll,get(pkt,0),get(pkt,1))
+          heard=1
+          pending=ffi_get(tgt,256,4)
+          ?pending<0{pending=0}
+          pending=pending+get(pkt,1)
+          put=ffi_put(tgt,256,4,pending)
+        }
+        r:=pa_drop(pkt)
+        steps=steps+1
       }
-      copied=c("memcpy",[roll+4+fill,b,n])
-      fill=fill+n
-      steps=steps+1
-      pending=ffi_get(tgt,256,4)
-      ?pending<0{pending=0}
-      pending=pending+n
-      put=ffi_put(tgt,256,4,pending)
     }
   }
-  put=ffi_put(roll,0,4,fill)
   out:=[]
   i:=0
   v:=0
@@ -416,90 +1016,23 @@ f/cap_pull(cap:L[I],prev:L[I])>L[I]/io,ffi{
     out=push(out,ease_band(old,v))
     i=i+1
   }
-  freed:=ffi_free(b)
   ^out
 }
 
-f/eq_text(hw:S,g:L[I])>S{
-  nodes:=""
-  links:=""
-  i:=0
-  @i<6{
-    gain:=str_int(get(g,i))
-    nodes=str_concat(nodes,str_join(["{ type = builtin name = eq_band_",str_int(i+1)," label = ",eq_kind(i)," control = { Freq = ",eq_freq(i)," Q = 1.0 Gain = ",gain,".0 } } "],""))
-    ?i>0{
-      links=str_concat(links,str_join(["{ output = \"eq_band_",str_int(i),":Out\" input = \"eq_band_",str_int(i+1),":In\" } "],""))
-    }
-    i=i+1
-  }
-  a:="context.properties = { log.level = 0 }\n"
-  a=str_concat(a,"context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }\n")
-  a=str_concat(a,"context.modules = [\n{ name = libpipewire-module-protocol-native }\n{ name = libpipewire-module-client-node }\n{ name = libpipewire-module-adapter }\n")
-  a=str_concat(a,"{ name = libpipewire-module-filter-chain args = {\n")
-  a=str_concat(a,"node.description = \"Pulso EQ\"\nfilter.graph = { nodes = [ ")
-  a=str_concat(a,nodes)
-  a=str_concat(a,"] links = [ ")
-  a=str_concat(a,links)
-  a=str_concat(a,"] }\naudio.channels = 2\naudio.position = [ FL FR ]\n")
-  a=str_concat(a,"capture.props = { node.name = \"effect_input.pulso\" media.class = Audio/Sink }\n")
-  a=str_concat(a,str_join(["playback.props = { node.name = \"effect_output.pulso\" node.passive = true node.target = \"",hw,"\" } }\n}\n]\n"],""))
-  ^a
-}
-
 f/nap()>U/io{
-  r:=proc.run(["sleep","0.05"],[],"",1000)
-}
-
-f/sink_has(name:S)>B/io{
-  r:=pactl(["list","short","sinks"])
-  ?ok(r)==false{^false}
-  ^str_find(get(r,1),name)>=0
+  slept:=sys.sleep_ms(50)
 }
 
 f/eq_stop(pid:I,hw:S)>I/io{
-  ?pid>0{
-    ?str_len(hw)>0{
-      done:=ok(pactl(["set-default-sink",hw]))
-    }
-    r:=proc.stop(pid)
-  }
   ^0
 }
 
-f/eq_start(hw:S,g:L[I])>I/io,fs{
-  ?str_len(hw)==0{^0-1}
-  dir:=eq_home()
-  mk:=sys.mkdir(dir)
-  path:=str_concat(dir,"/eq.conf")
-  wr:=write_file(path,eq_text(hw,g))
-  wr=write_file(str_concat(dir,"/hw"),hw)
-  p:=proc.start(["pipewire","-c",path],[],3)
-  pid:=get(p,0)
-  ?pid<1{^0-1}
-  t:=now_ms()
-  @now_ms()-t<1600{
-    ?sink_has("effect_input.pulso")==true{^pid}
-    nap()
-  }
-  r:=proc.stop(pid)
+f/eq_apply(hw:S,g:L[I],pid:I)>I/io{
   ^0-1
 }
 
-f/eq_apply(hw:S,g:L[I],pid:I)>I/io,fs{
-  stopped:=0
-  ?eq_quiet(g)==true{
-    stopped=eq_stop(pid,hw)
-    ^0-1
-  }
-  ?pid>0{stopped=eq_stop(pid,hw)}
-  pid=eq_start(hw,g)
-  ?pid<1{^0-1}
-  done:=ok(pactl(["set-default-sink","effect_input.pulso"]))
-  ^pid
-}
-
 f/cap_drop(cap:L[I])>L[I]/io{
-  r:=cap_stop(get(cap,0))
+  r:=cap_stop(cap)
   ?len(cap)>2{
     ?get(cap,2)>0{r=ffi_free(get(cap,2))}
   }
@@ -510,7 +1043,6 @@ f/cap_drop(cap:L[I])>L[I]/io{
 }
 
 f/listen_name(hw:S,eqpid:I)>S{
-  ?eqpid>0{^"effect_input.pulso"}
   ^hw
 }
 
@@ -528,7 +1060,7 @@ f/recover_eq()>U/io,fs{
     p:=str_concat(eq_home(),"/hw")
     ?file_exists(p)==true{
       hw:=str_trim(read_file_soft(p))
-      ?str_len(hw)>0{done:=ok(pactl(["set-default-sink",hw]))}
+      ?str_len(hw)>0{done:=set_default(0,hw)}
     }
   }
 }
@@ -571,24 +1103,6 @@ f/width(s:S)>I/io{
   }
   r=ffi_free(b)
   ^w
-}
-
-f/tty_cols()>I/io,ffi{
-  ws:=ffi_mem(8)
-  r:=ffi_int(ffi_sym(0,"ioctl"),[1,21523,ws])
-  cols:=ffi_get(ws,2,2)
-  r=ffi_free(ws)
-  ?cols<40{^80}
-  ^cols
-}
-
-f/tty_rows()>I/io,ffi{
-  ws:=ffi_mem(8)
-  r:=ffi_int(ffi_sym(0,"ioctl"),[1,21523,ws])
-  rows:=ffi_get(ws,0,2)
-  r=ffi_free(ws)
-  ?rows<12{^24}
-  ^rows
 }
 
 f/fader_plain(v:I,w:I)>S{
@@ -858,8 +1372,8 @@ f/tui_run()>U/io,fs,ffi{
   cols:=80
   rows:=24
   ?dump==false{
-    cols=tty_cols()
-    rows=tty_rows()
+    cols=tui.cols()
+    rows=tui.rows()
   }
   ?dump==true{
     cw:=env_get("LYN_PULSE_COLS")
@@ -939,8 +1453,8 @@ f/tui_run()>U/io,fs,ffi{
       dirty=1
     }
     ?dirty==1{
-      cols=tty_cols()
-      rows=tty_rows()
+      cols=tui.cols()
+      rows=tui.rows()
       ?len(bands)!=bar_count(cols-4){bands=flat_bands(bar_count(cols-4))}
       drawn:=tui_frame(cols,rows,tab,sel,devs,def,status,view,bands,eq,eqsel,peak,ns,ni,din,hist)
       w2:=sys.put(tui.diff(prev_frame,drawn))
@@ -1099,7 +1613,7 @@ f/tui_run()>U/io,fs,ffi{
         }
       }
     }
-  stopped:=cap_stop(get(cap,0))
+  stopped:=cap_stop(cap)
   stopped=eq_stop(eqpid,hw)
   ?dump==false{
     w3:=sys.put(tui.leave())
