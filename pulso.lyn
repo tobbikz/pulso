@@ -1,14 +1,14 @@
 m/pulso
-i/gui
 i/proc
 i/sys
+i/tui
 
-/// Pulso — audio mixer with a window and a terminal, in Lyn.
+/// Pulso — terminal audio mixer, in Lyn.
 ///   lyn pulso.lyn
-///   lyn pulso.lyn tui
-///   LYN_GUI=dump LYN_PULSO_SMOKE=/tmp/pulso lyn pulso.lyn
-///   LYN_PULSO_TUI=dump lyn pulso.lyn tui
-/// Backend: pactl sobre PulseAudio/PipeWire (kit ajeno, TAINTED).
+///   LYN_PULSO_TUI=dump lyn pulso.lyn
+/// Backend: pactl over PulseAudio/PipeWire (foreign kit, TAINTED).
+
+f/c(n:S,a:L)>I/io,ffi{^ffi_call(ffi_sym(0,n),a)}
 
 f/pactl(xs:L[S])>L[S]/io{
   a:=["pactl"]
@@ -151,30 +151,6 @@ f/toggle_mute(tab:I,id:S)>B/io{
   ?tab==1{cmd="set-source-mute"}
   ?tab==2{cmd="set-sink-input-mute"}
   ^ok(pactl([cmd,id,"toggle"]))
-}
-
-f/set_mute(tab:I,id:S,on:I)>B/io{
-  cmd:="set-sink-mute"
-  ?tab==1{cmd="set-source-mute"}
-  ?tab==2{cmd="set-sink-input-mute"}
-  v:="0"
-  ?on==1{v="1"}
-  ^ok(pactl([cmd,id,v]))
-}
-
-f/restore_sinks(saved:L[Json])>U/io{
-  i:=0
-  id:=""
-  mu:=0
-  r:=false
-  @i<len(saved){
-    id=id_of(0,get(saved,i))
-    r=set_vol(0,id,vol_of(get(saved,i)))
-    mu=0
-    ?muted(get(saved,i))==true{mu=1}
-    r=set_mute(0,id,mu)
-    i=i+1
-  }
 }
 
 f/set_default(tab:I,id:S)>B/io{
@@ -320,7 +296,7 @@ f/band_freq(i:I,n:I)>I{
   ^v
 }
 
-f/nonblock(fd:I)>I/io{
+f/nonblock(fd:I)>I/io,ffi{
   fl:=ffi_int(ffi_sym(0,"fcntl"),[fd,3,0])
   ?fl<0{^fl}
   bit:=fl/2048
@@ -355,7 +331,7 @@ f/roll_fill(roll:I)>I/io{
   ^v
 }
 
-f/cap_pull(cap:L[I],prev:L[I])>L[I]/io{
+f/cap_pull(cap:L[I],prev:L[I])>L[I]/io,ffi{
   fd:=get(cap,1)
   ?fd<0{^prev}
   ?len(cap)<4{^prev}
@@ -563,294 +539,6 @@ f/clamp(v:I,lo:I,hi:I)>I{
   ^v
 }
 
-f/bar_x(cw:I)>I{^(cw-372)}
-f/bar_w()>I{^248}
-
-f/fader_vol(mx:I,x:I,w:I)>I{
-  ?w<1{^0}
-  ^clamp(((mx-x)*100)/w,0,100)
-}
-
-f/c_bg()>S{^"#f4f7fc"}
-f/c_card()>S{^"#ffffff"}
-f/c_line()>S{^"#d5deee"}
-f/c_text()>S{^"#12203a"}
-f/c_dim()>S{^"#5d6d88"}
-f/c_cobalt()>S{^"#1f4fd8"}
-f/c_cobalt2()>S{^"#4d78f0"}
-f/c_soft()>S{^"#e7eefb"}
-f/c_mute()>S{^"#c2414d"}
-f/c_sel()>S{^"#eef3ff"}
-
-f/tx(f:S,cv:I,x:I,y:I,size:I,color:S,s:S)>S{
-  a:=gui.ks(gui.kn(gui.kn(gui.kn(gui.o("draw_text",cv),"x",x),"y",y),"size",size),"color",color)
-  a=gui.kn(a,"mono",1)
-  ^gui.finr(f,a,s)
-}
-
-f/txb(f:S,cv:I,x:I,y:I,w:I,align:I,size:I,color:S,s:S)>S{
-  a:=gui.kn(gui.kn(gui.kn(gui.kn(gui.o("draw_text",cv),"x",x),"y",y),"w",w),"align",align)
-  a=gui.ks(gui.kn(a,"size",size),"color",color)
-  a=gui.kn(a,"mono",1)
-  ^gui.finr(f,a,s)
-}
-
-f/titlebar(f:S,cv:I,w:I)>S{
-  a:=gui.rect(f,cv,0,0,w,44,c_card())
-  a=gui.rect(a,cv,0,43,w,1,c_line())
-  a=gui.region_x(a,cv,"title.drag",0,0,w-138,44,"drag","","","")
-  a=gui.round(a,cv,18,16,12,12,6,c_cobalt())
-  a=tx(a,cv,40,13,15,c_text(),"Pulso")
-  a=tx(a,cv,108,15,12,c_dim(),"audio")
-  a=chrome(a,cv,"win.min",w-138,"min")
-  a=chrome(a,cv,"win.max",w-92,"max")
-  a=chrome(a,cv,"win.close",w-46,"close")
-  ^a
-}
-
-f/chrome(f:S,cv:I,name:S,x:I,act:S)>S{
-  c1:=c_soft()
-  c2:=c_line()
-  ?act=="close"{
-    c1="#f8d7db"
-    c2="#efb4bb"
-  }
-  a:=gui.region_x(f,cv,name,x,0,46,44,"button",act,"","")
-  j:=gui.ks(gui.box(gui.o("draw_rect",cv),x,0,46,44),"color","#00000000")
-  j=gui.var(j,name,c1,c2,"")
-  a=gui.fin(a,j)
-  g:=c_dim()
-  ?act=="min"{a=gui.line(a,cv,x+18,22,x+28,22,1,g)}
-  ?act=="max"{
-    j2:=gui.ks(gui.kn(gui.kn(gui.box(gui.o("draw_rect",cv),x+18,17,10,10),"filled",0),"width",1),"color",g)
-    a=gui.fin(a,j2)
-  }
-  ?act=="close"{
-    a=gui.line(a,cv,x+18,17,x+28,27,1,g)
-    a=gui.line(a,cv,x+28,17,x+18,27,1,g)
-  }
-  ^a
-}
-
-f/tabbtn(f:S,cv:I,name:S,x:I,y:I,w:I,s:S,on:I)>S{
-  bg:=c_bg()
-  fg:=c_dim()
-  ?on==1{
-    bg=c_soft()
-    fg=c_cobalt()
-  }
-  a:=gui.region_x(f,cv,name,x,y,w,34,"button","","","pointer")
-  j:=gui.ks(gui.kn(gui.box(gui.o("draw_round",cv),x,y,w,34),"r",17),"color",bg)
-  j=gui.var(j,name,c_soft(),"#d9e4fb","")
-  a=gui.fin(a,j)
-  a=txb(a,cv,x,y+9,w,1,13,fg,s)
-  ^a
-}
-
-f/btn(f:S,cv:I,name:S,x:I,y:I,w:I,h:I,s:S,on:I)>S{
-  bg:=c_card()
-  fg:=c_text()
-  ?on==1{
-    bg=c_cobalt()
-    fg="#ffffff"
-  }
-  a:=gui.region_x(f,cv,name,x,y,w,h,"button","","","pointer")
-  j:=gui.ks(gui.kn(gui.box(gui.o("draw_round",cv),x,y,w,h),"r",8),"color",bg)
-  j=gui.var(j,name,c_soft(),"#d9e4fb","")
-  a=gui.fin(a,j)
-  j2:=gui.ks(gui.kn(gui.kn(gui.box(gui.o("draw_round",cv),x,y,w,h),"r",8),"filled",0),"color",c_line())
-  a=gui.fin(a,j2)
-  ^txb(a,cv,x,y+((h-16)/2),w,1,12,fg,s)
-}
-
-f/meter(f:S,cv:I,name:S,x:I,y:I,w:I,pct:I,inn:S)>S{
-  fill:=pct
-  ?fill>100{fill=100}
-  px:=(w*fill)/100
-  a:=gui.round(f,cv,x,y,w,12,6,c_soft())
-  ?px>0{a=gui.round(a,cv,x,y,px,12,6,c_cobalt())}
-  knob:=x+px-8
-  ?knob<x{knob=x}
-  ?knob>x+w-16{knob=x+w-16}
-  a=gui.round(a,cv,knob,y-3,16,18,8,c_card())
-  a=gui.round(a,cv,knob+3,y,10,12,5,c_cobalt2())
-  ^gui.region_x(a,cv,name,x,y-10,w,32,"area","",inn,"pointer")
-}
-
-f/row(f:S,cv:I,inn:S,i:I,y:I,cw:I,tab:I,d:Json,sel:I,def:S)>S{
-  h:=72
-  bg:=c_card()
-  ?sel==i{bg=c_sel()}
-  nm:=str_concat("row.",str_int(i))
-  mute_n:=str_concat("mute.",str_int(i))
-  vol_n:=str_concat("vol.",str_int(i))
-  def_n:=str_concat("def.",str_int(i))
-  a:=gui.region_x(f,cv,nm,20,y,cw-40,h,"button","",inn,"pointer")
-  a=gui.round(a,cv,20,y,cw-40,h,14,bg)
-  j:=gui.ks(gui.kn(gui.kn(gui.box(gui.o("draw_round",cv),20,y,cw-40,h),"r",14),"filled",0),"color",c_line())
-  ?sel==i{j=gui.ks(j,"color",c_cobalt())}
-  a=gui.fin(a,j)
-  mu:=muted(d)
-  lab:="on"
-  fg:="#ffffff"
-  bgm:=c_cobalt()
-  ?mu==true{
-    lab="mute"
-    bgm=c_mute()
-  }
-  a=gui.region_x(a,cv,mute_n,36,y+20,58,32,"button","",inn,"pointer")
-  a=gui.round(a,cv,36,y+20,58,32,16,bgm)
-  a=txb(a,cv,36,y+28,58,1,12,fg,lab)
-  a=txb(a,cv,108,y+16,cw-500,0,14,c_text(),label_of(tab,d))
-  sub:="Output"
-  ?tab==1{sub="Input"}
-  ?tab==2{sub="Stream"}
-  ?tab<2{
-    ?id_of(tab,d)==def{sub="Default"}
-  }
-  a=txb(a,cv,108,y+38,cw-500,0,11,c_dim(),sub)
-  v:=vol_of(d)
-  a=meter(a,cv,vol_n,bar_x(cw),y+32,bar_w(),v,inn)
-  a=txb(a,cv,cw-112,y+26,44,2,13,c_text(),str_concat(str_int(v),"%"))
-  ?tab<2{
-    on:=0
-    ?id_of(tab,d)==def{on=1}
-    a=gui.region_x(a,cv,def_n,cw-62,y+24,24,24,"button","",inn,"pointer")
-    ?on==1{
-      a=gui.circle(a,cv,cw-50,y+36,7,c_cobalt())
-    }:{
-      a=gui.circle(a,cv,cw-50,y+36,7,c_soft())
-      a=gui.circle(a,cv,cw-50,y+36,4,c_line())
-    }
-  }
-  ^a
-}
-
-f/boot(cv:I,cw:I,ch:I,ms:I)>S{
-  f:=gui.reset(gui.begin(),cv)
-  f=gui.fill(f,cv,c_bg())
-  f=titlebar(f,cv,cw)
-  cx:=cw/2
-  f=txb(f,cv,0,ch/2-48,cw,1,22,c_text(),"Pulso")
-  f=txb(f,cv,0,ch/2-18,cw,1,13,c_dim(),"reading devices")
-  bw:=280
-  bx:=cx-bw/2
-  by:=ch/2+18
-  f=gui.round(f,cv,bx,by,bw,8,4,c_soft())
-  sweep:=(ms/4)-((ms/4)/bw)*bw
-  f=gui.round(f,cv,bx+sweep,by,56,8,4,c_cobalt())
-  ^gui.present(f,cv)
-}
-
-f/fader_at(mx:I,x:I,w:I,lo:I,hi:I)>I{
-  ?w<1{^lo}
-  ^clamp(lo+((mx-x)*(hi-lo))/w,lo,hi)
-}
-
-f/frame(cv:I,cw:I,ch:I,tab:I,sel:I,mons:I,devs:L[Json],def:S,status:S,view:I,bands:L[I],eq:L[I],eqsel:I,peak:I,ns:I,ni:I,din:S)>S{
-  f:=gui.reset(gui.begin(),cv)
-  f=gui.fill(f,cv,c_bg())
-  f=titlebar(f,cv,cw)
-  t0:=0
-  t1:=0
-  t2:=0
-  ?tab==0{t0=1}
-  ?tab==1{t1=1}
-  ?tab==2{t2=1}
-  cava_h:=112
-  f=gui.round(f,cv,20,54,cw-40,cava_h,16,c_card())
-  nb:=len(bands)
-  gap:=3
-  bw:=(cw-72-gap*(nb-1))/nb
-  ?bw<3{bw=3}
-  bi:=0
-  @bi<nb{
-    shown:=clamp(get(bands,bi),0,100)
-    bh:=((cava_h-28)*shown)/100
-    ?shown>0{
-      ?bh<2{bh=2}
-      x:=36+bi*(bw+gap)
-      y:=54+cava_h-14-bh
-      f=gui.rect(f,cv,x,y,bw,bh,c_cobalt())
-    }
-    bi=bi+1
-  }
-  f=btn(f,cv,"sec0",20,178,96,34,"Outputs",0)
-  f=btn(f,cv,"sec1",124,178,88,34,"Inputs",0)
-  f=btn(f,cv,"sec2",220,178,96,34,"Streams",0)
-  f=btn(f,cv,"refresh",cw-128,178,96,34,"Reload",0)
-  mon_on:=0
-  ?mons==1{mon_on=1}
-  f=btn(f,cv,"mons",cw-236,178,100,34,"Monitors",mon_on)
-  list_y:=226
-  list_h:=ch-226-36
-  n:=len(devs)
-  content:=n*84+96
-  ?content<list_h{content=list_h}
-  f=gui.scroll_begin(f,cv,"list",0,list_y,cw,list_h,content)
-  i:=0
-  y:=list_y+8
-  prev:=0-1
-  k:=0
-  ?n==0{
-    f=tx(f,cv,28,list_y+28,14,c_dim(),"No devices.")
-  }
-  @i<n{
-    k=kind_at(i,ns,ni)
-    ?k!=prev{
-      f=tx(f,cv,28,y+6,13,c_dim(),section_name(k))
-      y=y+32
-      prev=k
-    }
-    f=row(f,cv,"list",i,y,cw,k,get(devs,i),sel,def_for(k,def,din))
-    y=y+84
-    i=i+1
-  }
-  f=gui.scroll_end(f,cv,"list")
-  f=gui.rect(f,cv,0,ch-36,cw,36,c_card())
-  f=gui.rect(f,cv,0,ch-36,cw,1,c_line())
-  f=txb(f,cv,20,ch-24,cw-40,0,12,c_dim(),status)
-  ^gui.present(f,cv)
-}
-
-f/row_index(ev:S,prefix:S)>I{
-  ?str_find(ev,prefix)<0{^0-1}
-  t:=str_slice(ev,str_len(prefix),str_len(ev))
-  ?json_ok(t)==false{^0-1}
-  ^json_parse(t)
-}
-
-f/setenv(k:S,v:S)>I/io{^ffi_call(ffi_sym(0,"setenv"),[k,v,1])}
-f/pid_alive(pid:I)>B/io{^ffi_int(ffi_sym(0,"kill"),[pid,0])==0}
-
-f/own_gui()>S/io{
-  d:=env_get("LYN_GUI_DIR")
-  ?str_len(d)>0{^d}
-  x:=env_get("XDG_RUNTIME_DIR")
-  ?str_len(x)==0{x="/tmp"}
-  d=str_concat(x,"/pulso_gui")
-  r:=setenv("LYN_GUI_DIR",d)
-  ^d
-}
-
-f/already()>B/io,fs{
-  p:=str_concat(own_gui(),"/app.pid")
-  ?file_exists(p)==false{^false}
-  t:=str_trim(read_file_soft(p))
-  ?json_ok(t)==false{^false}
-  pid:=json_parse(t)
-  ?pid==sys.pid(){^false}
-  ^pid_alive(pid)
-}
-
-f/need_int(i:I)>I/io,fs{
-  t:=gui.cell(i)
-  ?json_ok(t)==false{
-    print(str_concat(str_concat("Pulso: the window did not respond (",t),")"))
-    exit(1)
-  }
-  ^json_parse(t)
-}
 
 f/bit_off(v:I,bit:I)>I{
   ?((v/bit)-(v/bit/2)*2)==1{^v-bit}
@@ -885,34 +573,7 @@ f/width(s:S)>I/io{
   ^w
 }
 
-f/fit(s:S,w:I)>S/io{
-  ?w<1{^""}
-  cut:=s
-  @width(cut)>w{
-    ?str_len(cut)<2{cut=""}
-    ?str_len(cut)>=2{cut=str_slice(cut,0,str_len(cut)-1)}
-  }
-  ^str_concat(cut,rep(" ",w-width(cut)))
-}
-
-f/e()>S/io{
-  b:=ffi_mem(2)
-  r:=ffi_put(b,0,1,27)
-  ^ffi_str(b)
-}
-
-f/ink(r:I,g:I,b:I,s:S)>S/io{
-  a:=str_concat(e(),str_concat("[38;2;",str_concat(str_int(r),str_concat(";",str_concat(str_int(g),str_concat(";",str_concat(str_int(b),"m")))))))
-  ^str_concat(a,str_concat(s,str_concat(e(),"[0m")))
-}
-
-f/paper(br:I,bg:I,bb:I,fr:I,fg:I,fb:I,s:S)>S/io{
-  a:=str_concat(e(),str_concat("[48;2;",str_concat(str_int(br),str_concat(";",str_concat(str_int(bg),str_concat(";",str_concat(str_int(bb),"m")))))))
-  a=str_concat(a,str_concat(e(),str_concat("[38;2;",str_concat(str_int(fr),str_concat(";",str_concat(str_int(fg),str_concat(";",str_concat(str_int(fb),"m"))))))))
-  ^str_concat(a,str_concat(s,str_concat(e(),"[0m")))
-}
-
-f/tty_cols()>I/io{
+f/tty_cols()>I/io,ffi{
   ws:=ffi_mem(8)
   r:=ffi_int(ffi_sym(0,"ioctl"),[1,21523,ws])
   cols:=ffi_get(ws,2,2)
@@ -921,7 +582,7 @@ f/tty_cols()>I/io{
   ^cols
 }
 
-f/tty_rows()>I/io{
+f/tty_rows()>I/io,ffi{
   ws:=ffi_mem(8)
   r:=ffi_int(ffi_sym(0,"ioctl"),[1,21523,ws])
   rows:=ffi_get(ws,0,2)
@@ -930,49 +591,12 @@ f/tty_rows()>I/io{
   ^rows
 }
 
-f/term_raw(saved:I)>I/io{
-  r:=ffi_int(ffi_sym(0,"ioctl"),[0,21505,saved])
-  raw:=ffi_mem(60)
-  r=c("memcpy",[raw,saved,60])
-  fl:=ffi_get(raw,12,4)
-  fl=bit_off(fl,32768)
-  fl=bit_off(fl,8)
-  fl=bit_off(fl,2)
-  fl=bit_off(fl,1)
-  r=ffi_put(raw,12,4,fl)
-  inf:=ffi_get(raw,0,4)
-  inf=bit_off(inf,1024)
-  inf=bit_off(inf,256)
-  r=ffi_put(raw,0,4,inf)
-  r=ffi_put(raw,22,1,0)
-  r=ffi_put(raw,23,1,0)
-  r=ffi_int(ffi_sym(0,"ioctl"),[0,21506,raw])
-  ^ffi_free(raw)
-}
-
-f/term_restore(saved:I)>I/io{
-  ^ffi_int(ffi_sym(0,"ioctl"),[0,21506,saved])
-}
-
 f/fader_plain(v:I,w:I)>S{
   ?w<3{w=3}
   fill:=(clamp(v,0,100)*(w-1))/100
   left:=fill
   right:=w-1-fill
   ^str_concat(rep("━",left),str_concat("●",rep("─",right)))
-}
-
-f/bar_txt(v:I,w:I)>S/io{
-  ?w<3{w=3}
-  fill:=(clamp(v,0,100)*(w-1))/100
-  left:=rep("━",fill)
-  right:=rep("─",w-1-fill)
-  ^str_concat(ink(56,56,56,left),str_concat(ink(26,26,26,"●"),ink(212,212,212,right)))
-}
-
-f/view_chip(label:S,on:I)>S/io{
-  ?on==1{^paper(26,26,26,232,232,232,str_concat(" ",str_concat(label," ")))}
-  ^ink(96,96,96,str_concat(" ",str_concat(label," ")))
 }
 
 f/band_peak(bands:L[I])>I{
@@ -985,12 +609,58 @@ f/band_peak(bands:L[I])>I{
   ^p
 }
 
-f/band_show(v:I,peak:I)>I{
-  ?peak<8{^clamp(v,0,100)}
-  ^clamp((v*96)/peak,0,100)
+f/push_peak(hist:L[I],bands:L[I],cap:I)>L[I]{
+  out:=hist
+  out=push(out,band_peak(bands))
+  @len(out)>cap{out=drop_first(out)}
+  ^out
 }
 
-f/cava_glyph(part:I)>S{
+f/drop_first(xs:L[I])>L[I]{
+  out:=[]
+  i:=1
+  @i<len(xs){
+    out=push(out,get(xs,i))
+    i=i+1
+  }
+  ^out
+}
+
+f/pct_txt(v:I)>S{
+  t:=str_concat(str_int(v),"%")
+  ?v<10{^str_concat("  ",t)}
+  ?v<100{^str_concat(" ",t)}
+  ^t
+}
+
+f/clip(s:S,w:I)>S/io{
+  cut:=s
+  ?w<1{^""}
+  @width(cut)>w{
+    ?str_len(cut)<2{^""}
+    cut=str_slice(cut,0,str_len(cut)-1)
+  }
+  ^cut
+}
+
+f/kind_name(tab:I)>S{
+  ?tab==1{^"Inputs"}
+  ?tab==2{^"Streams"}
+  ^"Outputs"
+}
+
+f/tone(fr:I,fg:I,fb:I,br:I,bgc:I,bb:I)>Style{
+  ^tui.style(tui.rgb(fr,fg,fb),tui.rgb(br,bgc,bb))
+}
+
+f/pad(s:S,w:I)>S/io{
+  cut:=clip(s,w)
+  n:=w-width(cut)
+  ?n<1{^cut}
+  ^str_concat(cut,rep(" ",n))
+}
+
+f/spectrum_glyph(part:I)>S{
   ?part<=0{^" "}
   ?part==1{^"▁"}
   ?part==2{^"▂"}
@@ -1002,158 +672,185 @@ f/cava_glyph(part:I)>S{
   ^"█"
 }
 
-f/cava_cell(level:I,row:I,h:I)>S{
-  eighths:=h*8
-  filled:=(clamp(level,0,100)*eighths)/100
-  base:=(h-1-row)*8
-  ?filled>=base+8{^"█"}
-  ?filled>base{^cava_glyph(filled-base)}
-  ^" "
-}
-
-f/cava_line(bands:L[I],row:I,h:I,inner:I,peak:I)>S/io{
-  out:=""
-  plain:=""
-  i:=0
-  glyph:=""
-  shade:=28+((row*90)/h)
-  ?shade>120{shade=120}
+f/draw_spectrum(buf:Buf,area:Rect,bands:L[I])>Buf/io,ffi{
+  ?area.h<1{^buf}
+  ?area.w<1{^buf}
   wide:=2
-  ?len(bands)*3-1>inner{wide=1}
-  @i<len(bands){
-    glyph=cava_cell(clamp(get(bands,i),0,100),row,h)
-    plain=str_concat(plain,rep(glyph,wide))
-    ?i+1<len(bands){plain=str_concat(plain," ")}
-    i=i+1
-  }
-  ?inner-width(plain)>0{plain=str_concat(plain,rep(" ",inner-width(plain)))}
-  out=ink(shade,shade,shade,plain)
-  ^out
-}
-
-f/box_top(cols:I,title:S)>S/io{
-  head:=str_concat("╭─┤ ",str_concat(title," ├"))
-  rest:=cols-6-str_len(title)-1
-  ?rest<0{rest=0}
-  ^ink(144,144,144,str_concat(head,str_concat(rep("─",rest),"╮")))
-}
-
-f/box_bot(cols:I)>S/io{
-  ^ink(144,144,144,str_concat("╰",str_concat(rep("─",cols-2),"╯")))
-}
-
-f/box_line(cols:I,body:S,plain:I)>S/io{
-  inner:=cols-4
-  text:=fit(body,inner)
-  ?plain==0{text=body}
-  ^str_concat(ink(144,144,144,"│ "),str_concat(text,ink(144,144,144," │")))
-}
-
-f/kind_name(tab:I)>S{
-  ?tab==1{^"Inputs"}
-  ?tab==2{^"Streams"}
-  ^"Outputs"
-}
-
-f/tui_frame(cols:I,rows:I,tab:I,sel:I,devs:L[Json],def:S,status:S,view:I,bands:L[I],eq:L[I],eqsel:I,peak:I,ns:I,ni:I,din:S)>S/io{
-  out:=str_concat(e(),str_concat("[H",str_concat(e(),"[?2026h")))
-  out=str_concat(out,str_concat(box_top(cols,"pulso"),"\r\n"))
-  tabs:=str_concat(view_chip("Outputs",0),str_concat(view_chip("Inputs",0),view_chip("Streams",0)))
-  tagw:=width(" Outputs  Inputs  Streams ")
-  ?cols-4-tagw>0{tabs=str_concat(tabs,rep(" ",cols-4-tagw))}
-  out=str_concat(out,str_concat(box_line(cols,tabs,0),"\r\n"))
-  out=str_concat(out,str_concat(box_bot(cols),"\r\n"))
-  ch:=6
-  ?rows>=30{ch=8}
-  ?rows<22{ch=4}
-  room:=rows-10-ch
-  ?room<2{room=2}
-  shown:=0
-  i:=0
-  out=str_concat(out,str_concat(box_top(cols,"spectrum"),"\r\n"))
+  ?len(bands)*3-1>area.w{wide=1}
   row:=0
-  @row<ch{
-    out=str_concat(out,str_concat(box_line(cols,cava_line(bands,row,ch,cols-4,peak),0),"\r\n"))
+  @row<area.h{
+    x:=area.x
+    bi:=0
+    @bi<len(bands){
+      level:=clamp(get(bands,bi),0,100)
+      eighths:=area.h*8
+      filled:=level*eighths/100
+      base:=(area.h-1-row)*8
+      glyph:=" "
+      ?filled>=base+8{glyph="█"}
+      ?filled>base{
+        ?filled<base+8{glyph=spectrum_glyph(filled-base)}
+      }
+      shade:=150+((area.h-1-row)*90)/area.h
+      ?shade>236{shade=236}
+      buf=tui.put(buf,x,area.y+row,glyph,tone(shade,shade,shade,0,0,0))
+      ?wide==2{buf=tui.put(buf,x+1,area.y+row,glyph,tone(shade,shade,shade,0,0,0))}
+      x=x+wide
+      ?bi+1<len(bands){x=x+1}
+      bi=bi+1
+    }
     row=row+1
   }
-  out=str_concat(out,str_concat(box_bot(cols),"\r\n"))
-  out=str_concat(out,str_concat(box_top(cols,"mixer"),"\r\n"))
-  ?1==1{
-    prev:=0-1
-    k:=0
-    line_i:=0
-    sel_line:=0
-    start:=0
-    @i<len(devs){
-      k=kind_at(i,ns,ni)
-      ?k!=prev{
-        line_i=line_i+1
-        prev=k
-      }
-      ?i==sel{sel_line=line_i}
-      line_i=line_i+1
-      i=i+1
+  ^buf
+}
+
+f/draw_fader(buf:Buf,x:I,y:I,w:I,vol:I,ink:Style,hot:Style)>Buf/io,ffi{
+  ?w<3{^buf}
+  fill:=(clamp(vol,0,100)*(w-1))/100
+  i:=0
+  @i<w{
+    ch:="─"
+    use:=ink
+    ?i<fill{
+      ch="━"
+      use=hot
     }
-    ?sel_line>=room{start=sel_line-room+1}
-    i=0
-    line_i=0
-    prev=0-1
-    @i<len(devs){
-      k=kind_at(i,ns,ni)
-      ?k!=prev{
-        ?line_i>=start{
-          ?shown<room{
-            out=str_concat(out,str_concat(box_line(cols,ink(96,96,96,fit(section_name(k),cols-4)),0),"\r\n"))
-            shown=shown+1
-          }
-        }
-        line_i=line_i+1
-        prev=k
-      }
+    ?i==fill{
+      ch="●"
+      use=hot
+    }
+    buf=tui.put(buf,x+i,y,ch,use)
+    i=i+1
+  }
+  ^buf
+}
+
+f/tui_frame(cols:I,rows:I,tab:I,sel:I,devs:L[Json],def:S,status:S,view:I,bands:L[I],eq:L[I],eqsel:I,peak:I,ns:I,ni:I,din:S,hist:L[I])>Buf/io,ffi{
+  area:=tui.rect(0,0,cols,rows)
+  buf:=tui.buffer(area)
+  ink:=tone(220,220,220,0,0,0)
+  dim:=tone(120,120,120,0,0,0)
+  edge:=tone(168,168,168,0,0,0)
+  mute_ink:=tone(168,96,96,0,0,0)
+  hot:=tone(236,236,236,0,0,0)
+  sel_ink:=tone(16,16,16,220,220,220)
+  sel_hot:=tone(16,16,16,220,220,220)
+  buf=tui.fill_rect(buf,area,ink)
+  ch:=7
+  ?rows>=32{ch=9}
+  ?rows<22{ch=5}
+  parts:=tui.vertical(area,[tui.length(3),tui.length(ch+2),tui.fill(1),tui.length(3)])
+  head:=get(parts,0)
+  spec:=get(parts,1)
+  mix:=get(parts,2)
+  stat:=get(parts,3)
+  buf=tui.block_round(buf,head,"pulso",edge)
+  buf=tui.tabs(buf,tui.margin(head,2,1),["Outputs","Inputs","Streams"],tab,dim,hot)
+  buf=tui.block_round(buf,spec,"spectrum",edge)
+  buf=draw_spectrum(buf,tui.margin(spec,2,1),bands)
+  buf=tui.block_round(buf,mix,"mixer",edge)
+  inner:=tui.margin(mix,2,1)
+  table_area:=inner
+  scroll_area:=tui.rect(inner.x+inner.w-1,inner.y,1,inner.h)
+  room:=inner.h
+  ?room<1{room=1}
+  i:=0
+  prev:=0-1
+  k:=0
+  line_i:=0
+  sel_line:=0
+  start:=0
+  total_lines:=0
+  @i<len(devs){
+    k=kind_at(i,ns,ni)
+    ?k!=prev{
+      line_i=line_i+1
+      prev=k
+    }
+    ?i==sel{sel_line=line_i}
+    line_i=line_i+1
+    i=i+1
+  }
+  total_lines=line_i
+  ?total_lines<1{total_lines=1}
+  ?sel_line>=room{start=sel_line-room+1}
+  ?total_lines>room{
+    cols_mix:=tui.horizontal_gap(inner,[tui.fill(1),tui.length(1)],1)
+    table_area=get(cols_mix,0)
+    scroll_area=get(cols_mix,1)
+  }
+  name_w:=38
+  ?table_area.w>=110{name_w=56}
+  ?table_area.w<64{name_w=18}
+  fader_w:=table_area.w-name_w-15
+  ?fader_w<8{
+    fader_w=8
+    name_w=table_area.w-15-fader_w
+  }
+  ?name_w<10{name_w=10}
+  i=0
+  line_i=0
+  prev=0-1
+  shown:=0
+  y:=table_area.y
+  ?len(devs)==0{
+    buf=tui.put(buf,table_area.x,y,"nothing here",dim)
+  }
+  @i<len(devs){
+    k=kind_at(i,ns,ni)
+    ?k!=prev{
       ?line_i>=start{
         ?shown<room{
-          d:=get(devs,i)
-          mark:="  "
-          ?i==sel{mark="> "}
-          mute:="on  "
-          ?muted(d)==true{mute="mute"}
-          star:=" "
-          ?name_of(d)==def_for(k,def,din){star="*"}
-          ?k==2{star=" "}
-          name:=label_of(k,d)
-          barw:=14
-          leftw:=cols-33
-          ?leftw<10{leftw=10}
-          pcts:=fit(str_concat(str_int(vol_of(d)),"%"),4)
-          plain:=str_concat(mark,str_concat(fit(name,leftw),str_concat(" ",str_concat(mute,str_concat(" ",str_concat(star,str_concat(" ",str_concat(fader_plain(vol_of(d),barw),str_concat(" ",pcts)))))))))
-          line:=str_concat(mark,str_concat(fit(name,leftw),str_concat(" ",str_concat(mute,str_concat(" ",str_concat(star,str_concat(" ",str_concat(bar_txt(vol_of(d),barw),str_concat(" ",pcts)))))))))
-          ?i==sel{line=paper(192,192,192,0,0,0,fit(plain,cols-4))}
-          out=str_concat(out,str_concat(box_line(cols,line,0),"\r\n"))
+          buf=tui.put(buf,table_area.x,y,pad(section_name(k),table_area.w),dim)
+          y=y+1
           shown=shown+1
         }
       }
       line_i=line_i+1
-      i=i+1
+      prev=k
     }
-    ?len(devs)==0{
-      out=str_concat(out,str_concat(box_line(cols,ink(128,128,128,fit("nothing here",cols-4)),0),"\r\n"))
-      shown=1
+    ?line_i>=start{
+      ?shown<room{
+        d:=get(devs,i)
+        row_ink:=ink
+        row_hot:=hot
+        mute_use:=dim
+        ?muted(d)==true{mute_use=mute_ink}
+        ?i==sel{
+          buf=tui.fill_rect(buf,tui.rect(table_area.x,y,table_area.w,1),sel_ink)
+          row_ink=sel_ink
+          row_hot=sel_hot
+          mute_use=sel_ink
+        }
+        mark:=" "
+        ?i==sel{mark="›"}
+        star:=" "
+        ?name_of(d)==def_for(k,def,din){star="*"}
+        ?k==2{star=" "}
+        mute:=" on "
+        ?muted(d)==true{mute="mute"}
+        buf=tui.put(buf,table_area.x,y,mark,row_hot)
+        buf=tui.put(buf,table_area.x+2,y,pad(label_of(k,d),name_w),row_ink)
+        buf=tui.put(buf,table_area.x+3+name_w,y,star,row_hot)
+        buf=tui.put(buf,table_area.x+5+name_w,y,mute,mute_use)
+        buf=draw_fader(buf,table_area.x+10+name_w,y,fader_w,vol_of(d),row_ink,row_hot)
+        buf=tui.put(buf,table_area.x+11+name_w+fader_w,y,pct_txt(vol_of(d)),row_ink)
+        y=y+1
+        shown=shown+1
+      }
     }
+    line_i=line_i+1
+    i=i+1
   }
-  @shown<room{
-    out=str_concat(out,str_concat(box_line(cols,"",1),"\r\n"))
-    shown=shown+1
-  }
-  out=str_concat(out,str_concat(box_bot(cols),"\r\n"))
-  out=str_concat(out,str_concat(box_top(cols,"status"),"\r\n"))
+  ?total_lines>room{buf=tui.scrollbar(buf,scroll_area,start,total_lines,edge)}
+  buf=tui.block_round(buf,stat,"status",edge)
   foot:=status
-  ?str_len(foot)==0{foot="arrows move the fader    m mute    d default    q quit"}
-  out=str_concat(out,str_concat(box_line(cols,ink(64,64,64,fit(foot,cols-4)),0),"\r\n"))
-  out=str_concat(out,str_concat(box_bot(cols),"\r\n"))
-  ^str_concat(out,str_concat(e(),"[?2026l"))
+  ?str_len(foot)==0{foot="↑↓ row   ←→ volume   m mute   d default   q quit"}
+  buf=tui.paragraph(buf,tui.margin(stat,2,1),foot,dim,0)
+  ^buf
 }
 
-f/tui_run()>U/io,fs{
+f/tui_run()>U/io,fs,ffi{
   dump:=env_get("LYN_PULSO_TUI")=="dump"
   tty:=ffi_int(ffi_sym(0,"isatty"),[1])==1
   ?tty==false{dump=true}
@@ -1163,10 +860,18 @@ f/tui_run()>U/io,fs{
     cols=tty_cols()
     rows=tty_rows()
   }
+  ?dump==true{
+    cw:=env_get("LYN_PULSO_COLS")
+    rh:=env_get("LYN_PULSO_ROWS")
+    ?json_ok(cw)==true{cols=json_parse(cw)}
+    ?json_ok(rh)==true{rows=json_parse(rh)}
+    ?cols<40{cols=80}
+    ?rows<12{rows=24}
+  }
   saved:=ffi_mem(60)
   ?dump==false{
-    r0:=term_raw(saved)
-    w0:=sys.put(str_concat(e(),str_concat("[?1049h",str_concat(e(),str_concat("[?25l",str_concat(e(),"[2J"))))))
+    r0:=tui.raw(saved)
+    w0:=sys.put(tui.enter())
   }
   tab:=0
   sel:=0
@@ -1198,21 +903,25 @@ f/tui_run()>U/io,fs{
   nv:=0
   okv:=false
   peak:=1
+  hist:=[]
+  prev_frame:=tui.buffer(tui.rect(0,0,0,0))
   cap:=cap_start(listen_name(hw,0-1))
   eqpid:=0-1
   ?dump==true{
     n:=0
     @n<8{
       bands=cap_pull(cap,bands)
+      hist=push_peak(hist,bands,cols)
       nap()
       n=n+1
     }
-    w1:=sys.put(str_concat(tui_frame(cols,rows,tab,sel,devs,def,status,view,bands,eq,eqsel,peak,ns,ni,din),"\n"))
+    w1:=sys.put(str_concat(tui.plain(tui_frame(cols,rows,tab,sel,devs,def,status,view,bands,eq,eqsel,peak,ns,ni,din,hist)),"\n"))
     running=0
   }
   @running==1{
     ?view==0{
       bands=cap_pull(cap,bands)
+      hist=push_peak(hist,bands,cols)
       dirty=1
     }
     ?now_ms()-last>800{
@@ -1230,50 +939,53 @@ f/tui_run()>U/io,fs{
       cols=tty_cols()
       rows=tty_rows()
       ?len(bands)!=bar_count(cols-4){bands=flat_bands(bar_count(cols-4))}
-      w2:=sys.put(tui_frame(cols,rows,tab,sel,devs,def,status,view,bands,eq,eqsel,peak,ns,ni,din))
+      drawn:=tui_frame(cols,rows,tab,sel,devs,def,status,view,bands,eq,eqsel,peak,ns,ni,din,hist)
+      w2:=sys.put(tui.diff(prev_frame,drawn))
+      tui.drop(prev_frame)
+      prev_frame=drawn
       dirty=0
     }
     wait:=80
     ?view==0{wait=24}
-    ready:=proc.ready([0],wait)
-    ?len(ready)>0{
-      keyn=proc.read(0,buf,32)
-      ?keyn<=0{running=0}
-      ?keyn>0{
-        b0=ffi_get(buf,0,1)
-        b1=0
-        b2=0
-        ?keyn>1{b1=ffi_get(buf,1,1)}
-        ?keyn>2{b2=ffi_get(buf,2,1)}
-        ?b0==113{running=0}
-        ?b0==3{running=0}
-        ?b0==27{
-          ?keyn==1{
-            more:=proc.ready([0],40)
-            ?len(more)>0{
-              extra:=proc.read(0,buf,32)
-              ?extra>0{
-                keyn=extra
-                b0=ffi_get(buf,0,1)
-                ?keyn>1{b1=ffi_get(buf,1,1)}
-                ?keyn>2{b2=ffi_get(buf,2,1)}
-              }
-            }
-            ?keyn==1{
-              ?b0==27{running=0}
-            }
-          }
-        }
+    ev:=tui.poll_watch(wait,cols,rows)
+    ?ev.kind==3{
+      cols=ev.x
+      rows=ev.y
+      bands=flat_bands(bar_count(cols-4))
+      dirty=1
+    }
+    ?ev.kind==1{
+      keyn=1
+      b0=ev.key
+      b1=0
+      b2=0
+      ?ev.key>=1001{
+        b0=27
+        b1=91
+        ?ev.key==1001{b2=65}
+        ?ev.key==1002{b2=66}
+        ?ev.key==1003{b2=67}
+        ?ev.key==1004{b2=68}
+      }
+      ?ev.key<256{b0=ev.key}
+      ?b0==113{running=0}
+      ?b0==3{running=0}
+      ?b0==27{
+        ?b1!=91{running=0}
+      }
         ?b0==49{
+          tab=0
           sel=0
           dirty=1
         }
         ?b0==50{
+          tab=1
           sel=ns
           ?sel>=len(devs){sel=0}
           dirty=1
         }
         ?b0==51{
+          tab=2
           sel=ns+ni
           ?sel>=len(devs){sel=0}
           dirty=1
@@ -1384,425 +1096,18 @@ f/tui_run()>U/io,fs{
         }
       }
     }
-  }
   stopped:=cap_stop(get(cap,0))
   stopped=eq_stop(eqpid,hw)
   ?dump==false{
-    w3:=sys.put(str_concat(e(),str_concat("[?25h",str_concat(e(),"[?1049l"))))
-    r1:=term_restore(saved)
+    w3:=sys.put(tui.leave())
+    r1:=tui.restore(saved)
+    tui.drop(prev_frame)
   }
   r2:=ffi_free(saved)
   r3:=ffi_free(buf)
 }
 
+
 f/main()>U/io,fs{
-  av:=args()
-  ?len(av)>0{
-    ?get(av,0)=="tui"{
-      tui_run()
-      exit(0)
-    }
-  }
-  smoke:=env_get("LYN_PULSO_SMOKE")
-  gdir:=own_gui()
-  mk:=sys.mkdir(gdir)
-  ?str_len(smoke)==0{
-    ?already()==true{
-      print("Pulso is already open on workspace 5.")
-      exit(0)
-    }
-  }
-  st:=gui.start()
-  f:=gui.window_open(gui.begin(),"Pulso",980,640)
-  f=gui.canvas(f,0)
-  r:=gui.send(f)
-  ?r=="no host"{
-    print("Pulso: no graphical host")
-    exit(1)
-  }
-  win:=need_int(0)
-  cv:=need_int(1)
-  wr:=write_file(str_concat(gdir,"/app.pid"),str_int(sys.pid()))
-  f=gui.window_decorated(gui.begin(),win,0)
-  f=gui.window_min_size(f,win,780,480)
-  f=gui.theme(f,"JetBrains Mono","JetBrains Mono")
-  f=gui.get(f,cv,"w")
-  f=gui.get(f,cv,"h")
-  r=gui.send(f)
-  cw:=need_int(0)
-  ch:=need_int(1)
-
-  tab:=0
-  sel:=0
-  mons:=0
-  boot_n:=0
-  boot_t:=0
-  loading:=1
-  ?str_len(smoke)>0{loading=0}
-  devs:=mix(mons)
-  ns:=len(load(0,0))
-  ni:=len(load(1,mons))
-  def:=default_name(0)
-  din:=default_name(1)
-  status:="1 outputs   2 inputs   3 streams    drag the fader    M mute    D default"
-  dirty:=1
-  running:=1
-  drag:=0-1
-  ticks:=0
-  n:=0
-  p:=""
-  nw:=0
-  nh:=0
-  i:=0
-  ev:=""
-  mx:=0
-  down:=0
-  pressed:=""
-  idx:=0
-  v:=0
-  nv:=0
-  id:=""
-  okv:=false
-  pct:=0
-  eq_dirty:=0
-  saved:=load(0,0)
-  dnow:=load(0,0)
-  view:=0
-  bands:=flat_bands(bar_count(cw-72))
-  peak:=1
-  eq:=flat_eq()
-  eqsel:=0
-  hw:=default_name(0)
-  ?hw=="effect_input.pulso"{
-    recover_eq()
-    hw=default_name(0)
-  }
-  cap:=[-1,0-1]
-  eqpid:=0-1
-  cap=cap_start(hw)
-
-  @running==1{
-    ?loading==1{
-      ?boot_t==0{boot_t=now_ms()}
-      boot_n=now_ms()-boot_t
-      f=boot(cv,cw,ch,boot_n)
-      r=gui.send(f)
-      ?boot_n>480{
-        loading=0
-        dirty=1
-      }
-    }
-    ?loading==0{
-      ?view==0{
-        bands=cap_pull(cap,bands)
-        dirty=1
-      }
-      ?dirty==1{
-        f=frame(cv,cw,ch,tab,sel,mons,devs,def,status,view,bands,eq,eqsel,peak,ns,ni,din)
-        r=gui.send(f)
-        dirty=0
-      }
-    }
-
-    ?str_len(smoke)>0{
-      ?n==6{
-        print(str_concat("SMOKE mixer cava=",str_int(len(bands))))
-        r=gui.send(gui.snapshot(gui.begin(),cv,str_concat(smoke,"_mixer.png")))
-        restore_sinks(saved)
-        print("SMOKE done")
-        running=0
-      }
-    }
-
-    p=gui.poll8(gui.begin())
-    p=gui.get(p,cv,"w")
-    p=gui.get(p,cv,"h")
-    p=gui.get(p,cv,"mx")
-    p=gui.get(p,cv,"down")
-    p=gui.get(p,cv,"pressed")
-    r=gui.send(p)
-    nw=gui.cell_i(8)
-    nh=gui.cell_i(9)
-    mx=gui.cell_i(10)
-    down=gui.cell_i(11)
-    pressed=gui.cell(12)
-    ?nw!=cw{
-      cw=nw
-      ?len(bands)!=bar_count(cw-72){bands=flat_bands(bar_count(cw-72))}
-      dirty=1
-    }
-    ?nh!=ch{
-      ch=nh
-      dirty=1
-    }
-
-    ?down==1{
-      ?view==2{
-        ?str_find(pressed,"eq.")==0{
-          eqsel=row_index(pressed,"eq.")
-          ?eqsel>=0{
-            ?eqsel<6{
-              pct=fader_at(mx,150,cw-280,0,100)
-              eq=list_set(eq,eqsel,(pct*24)/100-12)
-              eq_dirty=1
-              dirty=1
-            }
-          }
-        }
-      }
-      ?str_find(pressed,"vol.")==0{
-        idx=row_index(pressed,"vol.")
-        ?idx>=0{
-          ?idx<len(devs){
-            nv=fader_vol(mx,bar_x(cw),bar_w())
-            ?nv!=vol_of(get(devs,idx)){
-              id=id_of(kind_at(idx,ns,ni),get(devs,idx))
-              okv=set_vol(kind_at(idx,ns,ni),id,nv)
-              sel=idx
-              drag=idx
-              devs=mix(mons)
-              ns=len(load(0,0))
-              ni=len(load(1,mons))
-              status=str_concat(label_of(kind_at(idx,ns,ni),get(devs,idx)),str_concat("  ",str_concat(str_int(nv),"%")))
-              dirty=1
-            }
-          }
-        }
-      }
-    }
-    ?down==0{
-      ?drag>=0{
-        drag=0-1
-        devs=mix(mons)
-        ns=len(load(0,0))
-        ni=len(load(1,mons))
-        dirty=1
-      }
-      ?eq_dirty==1{
-        eqpid=eq_apply(hw,eq,eqpid)
-        eq_dirty=0
-        cap=cap_drop(cap)
-        cap=cap_start(listen_name(hw,eqpid))
-        status="equalizer"
-        ?eqpid<1{
-          ?eq_quiet(eq)==false{status="equalizer did not start"}
-        }
-        dirty=1
-      }
-    }
-
-    i=0
-    @i<8{
-      ev=gui.cell(i)
-      ?ev=="quit"{running=0}
-      ?ev=="resize"{dirty=1}
-      ?ev=="click:view.0"{
-        view=0
-        dirty=1
-      }
-      ?ev=="click:view.2"{
-        view=2
-        status="equalizer"
-        dirty=1
-      }
-      ?ev=="click:sec0"{
-        sel=0
-        dirty=1
-      }
-      ?ev=="click:sec1"{
-        sel=ns
-        ?sel>=len(devs){sel=0}
-        dirty=1
-      }
-      ?ev=="click:sec2"{
-        sel=ns+ni
-        ?sel>=len(devs){sel=0}
-        dirty=1
-      }
-      ?ev=="click:refresh"{
-        devs=mix(mons)
-        ns=len(load(0,0))
-        ni=len(load(1,mons))
-        def=default_name(0)
-        din=default_name(1)
-        status="list updated"
-        dirty=1
-      }
-      ?ev=="click:mons"{
-        ?mons==0{mons=1}:{mons=0}
-        devs=mix(mons)
-        ns=len(load(0,0))
-        ni=len(load(1,mons))
-        dirty=1
-      }
-      ?ev=="key:1"{
-        sel=0
-        dirty=1
-      }
-      ?ev=="key:2"{
-        sel=ns
-        ?sel>=len(devs){sel=0}
-        dirty=1
-      }
-      ?ev=="key:3"{
-        sel=ns+ni
-        ?sel>=len(devs){sel=0}
-        dirty=1
-      }
-      ?ev=="key:r"{
-        devs=mix(mons)
-        ns=len(load(0,0))
-        ni=len(load(1,mons))
-        def=default_name(0)
-        din=default_name(1)
-        dirty=1
-      }
-      ?ev=="key:q"{running=0}
-      ?ev=="key:Escape"{running=0}
-      ?ev=="key:Up"{
-        ?view==2{
-          ?eqsel>0{eqsel=eqsel-1}
-        }
-        ?view==0{
-          ?sel>0{sel=sel-1}
-        }
-        dirty=1
-      }
-      ?ev=="key:Down"{
-        ?view==2{
-          ?eqsel<5{eqsel=eqsel+1}
-        }
-        ?view==0{
-          ?sel+1<len(devs){sel=sel+1}
-        }
-        dirty=1
-      }
-      ?ev=="key:Left"{
-        ?view==2{
-          eq=list_set(eq,eqsel,clamp(get(eq,eqsel)-1,0-12,12))
-          eq_dirty=1
-          dirty=1
-        }
-        ?view==0{
-          ?sel<len(devs){
-            v=vol_of(get(devs,sel))-5
-            okv=set_vol(kind_at(sel,ns,ni),id_of(kind_at(sel,ns,ni),get(devs,sel)),v)
-            devs=mix(mons)
-            ns=len(load(0,0))
-            ni=len(load(1,mons))
-            dirty=1
-          }
-        }
-      }
-      ?ev=="key:Right"{
-        ?view==2{
-          eq=list_set(eq,eqsel,clamp(get(eq,eqsel)+1,0-12,12))
-          eq_dirty=1
-          dirty=1
-        }
-        ?view==0{
-          ?sel<len(devs){
-            v=vol_of(get(devs,sel))+5
-            okv=set_vol(kind_at(sel,ns,ni),id_of(kind_at(sel,ns,ni),get(devs,sel)),v)
-            devs=mix(mons)
-            ns=len(load(0,0))
-            ni=len(load(1,mons))
-            dirty=1
-          }
-        }
-      }
-      ?ev=="key:m"{
-        ?sel<len(devs){
-          okv=toggle_mute(kind_at(sel,ns,ni),id_of(kind_at(sel,ns,ni),get(devs,sel)))
-          devs=mix(mons)
-          ns=len(load(0,0))
-          ni=len(load(1,mons))
-          dirty=1
-        }
-      }
-      ?ev=="key:d"{
-        ?tab<2{
-          ?sel<len(devs){
-            okv=set_default(kind_at(sel,ns,ni),id_of(kind_at(sel,ns,ni),get(devs,sel)))
-            def=default_name(0)
-            din=default_name(1)
-            status="default changed"
-            dirty=1
-          }
-        }
-      }
-      idx=row_index(ev,"click:row.")
-      ?idx>=0{
-        sel=idx
-        dirty=1
-      }
-      idx=row_index(ev,"click:mute.")
-      ?idx>=0{
-        ?idx<len(devs){
-          sel=idx
-          okv=toggle_mute(kind_at(idx,ns,ni),id_of(kind_at(idx,ns,ni),get(devs,idx)))
-          devs=mix(mons)
-          ns=len(load(0,0))
-          ni=len(load(1,mons))
-          dirty=1
-        }
-      }
-      idx=row_index(ev,"click:def.")
-      ?idx>=0{
-        ?tab<2{
-          ?idx<len(devs){
-            sel=idx
-            okv=set_default(kind_at(idx,ns,ni),id_of(kind_at(idx,ns,ni),get(devs,idx)))
-            def=default_name(0)
-            din=default_name(1)
-            dirty=1
-          }
-        }
-      }
-      idx=row_index(ev,"down:vol.")
-      ?idx>=0{
-        drag=idx
-        sel=idx
-      }
-      i=i+1
-    }
-
-    ticks=ticks+1
-    ?drag<0{
-      ?ticks>12{
-        ticks=0
-        ?loading==0{
-          devs=mix(mons)
-          ns=len(load(0,0))
-          ni=len(load(1,mons))
-          def=default_name(0)
-          din=default_name(1)
-          ?eqpid<1{
-            nowhw:=default_name(0)
-            ?nowhw!="effect_input.pulso"{
-              ?nowhw!=hw{
-                hw=nowhw
-                cap=cap_drop(cap)
-                cap=cap_start(hw)
-              }
-            }
-          }
-          dirty=1
-        }
-      }
-    }
-    n=n+1
-    ?loading==1{r=gui.send(gui.wait(gui.begin(),4))}
-    ?loading==0{
-      ?view==0{r=gui.send(gui.wait(gui.begin(),16))}
-      ?view!=0{
-        ?str_len(smoke)+dirty>0{r=gui.send(gui.wait(gui.begin(),4))}:{r=gui.send(gui.wait(gui.begin(),250))}
-      }
-    }
-  }
-
-  r=cap_stop(get(cap,0))
-  r=eq_stop(eqpid,hw)
-  ?str_len(smoke)>0{restore_sinks(saved)}
-  r=gui.send(gui.shutdown(gui.begin()))
+  tui_run()
 }
